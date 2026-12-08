@@ -1,15 +1,32 @@
 import React, { useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, Edit3, Pill, Trash2 } from 'lucide-react';
-import { DailyLog, MedicationLog } from '../types/retafit';
+import {
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  ClipboardList,
+  Edit3,
+  Pill,
+  Target,
+  Trash2,
+} from 'lucide-react';
+import { DailyLog, MedicationLog, ProgressReport } from '../types/retafit';
 import { formatFullDateEs, getDayCompleteness } from '../lib/calculations';
+import { consolidateAllMedications } from '../lib/medicationUtils';
 import { ConfirmDialog } from './ConfirmDialog';
 
 interface HistoryViewProps {
   logs: DailyLog[];
   meds: MedicationLog[];
+  savedReports: ProgressReport[];
+  reportsTableReady: boolean;
+  isSupabaseConfigured: boolean;
   onEditDay: (date: string) => void;
   onAddMedicationForDay: (date: string) => void;
   onDeleteDailyLog: (date: string) => Promise<void>;
+  onDeleteReport: (report: ProgressReport) => Promise<void>;
+  onNavigateToCharts: () => void;
+  onOpenSettingsSupabase: () => void;
 }
 
 const WEEKDAYS_ES = ['L', 'M', 'X', 'J', 'V', 'S', 'D'];
@@ -25,9 +42,15 @@ function fmt(val: number | null, unit = '', dec = 0): string {
 export const HistoryView: React.FC<HistoryViewProps> = ({
   logs,
   meds,
+  savedReports,
+  reportsTableReady,
+  isSupabaseConfigured,
   onEditDay,
   onAddMedicationForDay,
   onDeleteDailyLog,
+  onDeleteReport,
+  onNavigateToCharts,
+  onOpenSettingsSupabase,
 }) => {
   // Default calendar month to latest available date or current month
   const defaultMonth = useMemo(() => {
@@ -45,13 +68,19 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   // Filters
   const [filterFrom, setFilterFrom] = useState('');
   const [filterTo, setFilterTo] = useState('');
-  const [medFilter, setMedFilter] = useState<'all' | 'Mounjaro' | 'Retatrutida' | 'any_med'>('all');
+  const [medFilter, setMedFilter] = useState<
+    'all' | 'Mounjaro' | 'Retatrutida' | 'Testo + Prima' | 'any_med'
+  >('all');
   const [dateToDelete, setDateToDelete] = useState<string | null>(null);
+  const [reportFilter, setReportFilter] = useState<'all' | 'weekly' | 'monthly'>('all');
+  const [expandedReportId, setExpandedReportId] = useState<string | null>(null);
+  const [reportToDelete, setReportToDelete] = useState<ProgressReport | null>(null);
 
   const logByDate = useMemo(() => new Map(logs.map((l) => [l.date, l])), [logs]);
   const medsByDate = useMemo(() => {
+    const consolidated = consolidateAllMedications(meds);
     const map = new Map<string, MedicationLog[]>();
-    meds.forEach((m) => {
+    consolidated.forEach((m) => {
       const arr = map.get(m.date) ?? [];
       arr.push(m);
       map.set(m.date, arr);
@@ -100,7 +129,9 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       const dayMeds = medsByDate.get(d) ?? [];
       if (medFilter === 'any_med' && dayMeds.length === 0) return false;
       if (
-        (medFilter === 'Mounjaro' || medFilter === 'Retatrutida') &&
+        (medFilter === 'Mounjaro' ||
+          medFilter === 'Retatrutida' ||
+          medFilter === 'Testo + Prima') &&
         !dayMeds.some((m) => m.medName.toLowerCase().includes(medFilter.toLowerCase()))
       ) {
         return false;
@@ -108,6 +139,14 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       return true;
     });
   }, [logs, meds, filterFrom, filterTo, medFilter, medsByDate]);
+
+  const filteredReports = useMemo(() => {
+    const list =
+      reportFilter === 'all'
+        ? savedReports
+        : savedReports.filter((r) => r.periodType === reportFilter);
+    return [...list].sort((a, b) => b.endDate.localeCompare(a.endDate));
+  }, [savedReports, reportFilter]);
 
   const inspectedLog = logByDate.get(inspectedDate);
   const inspectedMeds = medsByDate.get(inspectedDate) ?? [];
@@ -317,7 +356,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                         <div className="flex items-center justify-between">
                           <span className="font-semibold text-white">{m.medName}</span>
                           <span className="font-mono font-bold text-[#B7FF00] tabular-nums">
-                            {m.volumeMl} ml
+                            {m.volumeMl > 0 ? `${m.volumeMl} ml` : 'Registrado'}
                           </span>
                         </div>
                         {m.concentrationMgMl !== null && (
@@ -384,6 +423,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                 { id: 'all' as const, label: 'Todos' },
                 { id: 'Mounjaro' as const, label: 'Mounjaro' },
                 { id: 'Retatrutida' as const, label: 'Retatrutida' },
+                { id: 'Testo + Prima' as const, label: 'Testo + Prima' },
                 { id: 'any_med' as const, label: 'Con med.' },
               ].map((tab) => (
                 <button
@@ -466,7 +506,11 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                     </td>
                     <td className="py-3 pl-3 font-sans text-[#B7FF00] whitespace-nowrap">
                       {dayMeds.length > 0
-                        ? dayMeds.map((m) => `${m.medName} (${m.volumeMl} ml)`).join(' · ')
+                        ? dayMeds
+                            .map((m) =>
+                              m.volumeMl > 0 ? `${m.medName} (${m.volumeMl} ml)` : m.medName
+                            )
+                            .join(' · ')
                         : '—'}
                     </td>
                     <td className="py-3 pl-2 text-right whitespace-nowrap">
@@ -496,6 +540,204 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
         </div>
       </section>
 
+      {/* Informes semanales y mensuales guardados */}
+      <section className="rounded-2xl bg-[#191F19] border border-[#263026] p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="font-display text-lg font-bold text-white flex items-center gap-2">
+              <ClipboardList className="w-5 h-5 text-[#B7FF00] shrink-0" />
+              <span>Informes semanales y mensuales ({filteredReports.length})</span>
+            </h2>
+            <p className="text-xs text-[#A0A0A0] mt-0.5">
+              Interpretaciones y recomendaciones archivadas al cierre de cada semana o mes.
+            </p>
+          </div>
+
+          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#080B08] border border-[#2c362c] self-start">
+            {[
+              { id: 'all' as const, label: 'Todos' },
+              { id: 'weekly' as const, label: 'Semanales' },
+              { id: 'monthly' as const, label: 'Mensuales' },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setReportFilter(tab.id)}
+                className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                  reportFilter === tab.id
+                    ? 'bg-[#B7FF00] text-black'
+                    : 'text-[#A0A0A0] hover:text-white'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {isSupabaseConfigured && !reportsTableReady && (
+          <div className="rounded-xl bg-[#080B08] border border-[#B7FF00]/30 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+            <span className="text-[#A0A0A0]">
+              Para sincronizar también estos informes entre tu iPhone y Mac, ejecuta el SQL actualizado en tu SQL Editor de Supabase (añade la tabla <code className="text-[#B7FF00]">progress_reports</code>).
+            </span>
+            <button
+              type="button"
+              onClick={onOpenSettingsSupabase}
+              className="min-h-[36px] px-3.5 rounded-lg bg-[#B7FF00] text-black font-bold whitespace-nowrap cursor-pointer shrink-0"
+            >
+              Copiar SQL actualizado
+            </button>
+          </div>
+        )}
+
+        {filteredReports.length === 0 ? (
+          <div className="py-8 text-center space-y-3">
+            <p className="text-sm text-[#A0A0A0]">
+              Todavía no hay informes guardados en esta categoría.
+            </p>
+            <button
+              type="button"
+              onClick={onNavigateToCharts}
+              className="min-h-[40px] px-4 rounded-xl bg-[#B7FF00] text-black font-bold text-xs cursor-pointer"
+            >
+              Generar y guardar desde Gráficas
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {filteredReports.map((rep) => {
+              const isExpanded = expandedReportId === rep.id || filteredReports.length === 1;
+              return (
+                <div
+                  key={rep.id}
+                  className="rounded-xl bg-[#080B08] border border-[#263026] overflow-hidden"
+                >
+                  <div className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedReportId((prev) => (prev === rep.id ? null : rep.id))
+                      }
+                      className="text-left flex-1 space-y-1 cursor-pointer"
+                    >
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-[#A0A0A0]">
+                        <span className="font-mono text-[#B7FF00] font-semibold">
+                          {rep.periodType === 'weekly' ? 'Informe semanal' : 'Informe mensual'}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono">
+                          {formatFullDateEs(rep.startDate)} – {formatFullDateEs(rep.endDate)}
+                        </span>
+                      </div>
+                      <h3 className="font-display text-base font-bold text-white">
+                        {rep.periodLabel}
+                      </h3>
+                      <p className="text-xs text-[#A0A0A0] leading-relaxed">{rep.summaryText}</p>
+                    </button>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedReportId((prev) => (prev === rep.id ? null : rep.id))
+                        }
+                        className="min-h-[40px] px-3 rounded-xl bg-[#191F19] border border-[#2c362c] text-xs font-medium text-white hover:border-[#B7FF00] inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <span>{isExpanded ? 'Ocultar' : 'Ver detalle'}</span>
+                        {isExpanded ? (
+                          <ChevronUp className="w-4 h-4" />
+                        ) : (
+                          <ChevronDown className="w-4 h-4" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setReportToDelete(rep)}
+                        className="min-h-[40px] min-w-[40px] rounded-xl bg-[#191F19] border border-red-500/25 text-red-400 hover:bg-red-500/10 flex items-center justify-center cursor-pointer"
+                        aria-label="Eliminar informe"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {isExpanded && (
+                    <div className="px-4 pb-4 pt-3 border-t border-[#1f281f] space-y-4">
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs">
+                        <div>
+                          <span className="text-[#A0A0A0] block">Peso</span>
+                          <span className="font-mono font-bold text-[#B7FF00] tabular-nums">
+                            {rep.metrics.weightDeltaKg !== null
+                              ? `${rep.metrics.weightDeltaKg > 0 ? '+' : ''}${fmt(rep.metrics.weightDeltaKg, 'kg', 2)}`
+                              : fmt(rep.metrics.endWeight, 'kg', 2)}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[#A0A0A0] block">Calorías</span>
+                          <span className="font-mono font-semibold text-white tabular-nums">
+                            {fmt(rep.metrics.avgCalories, 'kcal')}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[#A0A0A0] block">Proteínas</span>
+                          <span className="font-mono font-semibold text-white tabular-nums">
+                            {fmt(rep.metrics.avgProteinG, 'g')}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[#A0A0A0] block">Cal. activas</span>
+                          <span className="font-mono font-semibold text-white tabular-nums">
+                            {fmt(rep.metrics.avgActiveCalories, 'kcal')}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[#A0A0A0] block">Déficit est.</span>
+                          <span className="font-mono font-semibold text-[#B7FF00] tabular-nums">
+                            {rep.metrics.estimatedDeficitKcal !== null
+                              ? `${rep.metrics.estimatedDeficitKcal >= 0 ? '-' : '+'}${fmt(Math.abs(rep.metrics.estimatedDeficitKcal), 'kcal')}`
+                              : '—'}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+                        <div className="space-y-2">
+                          <span className="font-semibold text-white block">Interpretación</span>
+                          <ul className="space-y-1.5 text-[#A0A0A0] leading-relaxed">
+                            {rep.findings.map((f, idx) => (
+                              <li key={idx} className="flex items-start gap-2">
+                                <span className="font-mono text-[#B7FF00] font-bold">
+                                  0{idx + 1}.
+                                </span>
+                                <span>{f}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                        <div className="space-y-2">
+                          <span className="font-semibold text-[#B7FF00] flex items-center gap-1.5">
+                            <Target className="w-3.5 h-3.5" />
+                            <span>Recomendaciones</span>
+                          </span>
+                          <ul className="space-y-1.5 text-white/90 leading-relaxed">
+                            {rep.recommendations.map((rec, idx) => (
+                              <li key={idx} className="flex items-start gap-2">
+                                <span className="font-mono text-[#B7FF00] font-bold">→</span>
+                                <span>{rec}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
       <ConfirmDialog
         open={Boolean(dateToDelete)}
         danger
@@ -507,6 +749,21 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
           if (dateToDelete) {
             await onDeleteDailyLog(dateToDelete);
             setDateToDelete(null);
+          }
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(reportToDelete)}
+        danger
+        title={reportToDelete ? `Eliminar informe: ${reportToDelete.periodLabel}` : ''}
+        description="Se eliminará este informe guardado de tu historial. Podrás volver a generarlo desde Gráficas cuando quieras."
+        confirmLabel="Eliminar informe"
+        onCancel={() => setReportToDelete(null)}
+        onConfirm={async () => {
+          if (reportToDelete) {
+            await onDeleteReport(reportToDelete);
+            setReportToDelete(null);
           }
         }}
       />

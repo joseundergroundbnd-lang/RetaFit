@@ -59,6 +59,39 @@ export interface InitialImportRecord {
   notes?: string | null;
 }
 
+export type ReportPeriodType = 'weekly' | 'monthly';
+
+export interface ProgressReportMetrics {
+  daysLogged: number;
+  weightDays: number;
+  startWeight: number | null;
+  endWeight: number | null;
+  weightDeltaKg: number | null;
+  avgCalories: number | null;
+  avgProteinG: number | null;
+  avgCarbsG: number | null;
+  avgFatG: number | null;
+  avgActiveCalories: number | null;
+  avgSteps: number | null;
+  avgExerciseMin: number | null;
+  estimatedDeficitKcal: number | null;
+  medicationsSummary: string[];
+}
+
+export interface ProgressReport {
+  id: string;
+  periodType: ReportPeriodType;
+  periodKey: string;
+  periodLabel: string;
+  startDate: string;
+  endDate: string;
+  createdAt: string;
+  summaryText: string;
+  findings: string[];
+  recommendations: string[];
+  metrics: ProgressReportMetrics;
+}
+
 export interface RetafitBackupPayload {
   app: 'RETAFIT';
   version: number;
@@ -66,6 +99,7 @@ export interface RetafitBackupPayload {
   profile?: Partial<UserProfile>;
   dailyLogs: DailyLog[];
   medicationLogs: MedicationLog[];
+  progressReports?: ProgressReport[];
 }
 
 export type MainTab = 'inicio' | 'registro' | 'graficas' | 'historial';

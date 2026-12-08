@@ -2,6 +2,13 @@ import React, { useEffect, useState } from 'react';
 import { Check, ChevronLeft, ChevronRight, Pill, Save, Trash2, AlertCircle } from 'lucide-react';
 import { DailyLog, MedicationLog } from '../types/retafit';
 import { formatFullDateEs } from '../lib/calculations';
+import {
+  consolidateAllMedications,
+  ConsolidatedMedicationLog,
+  isTestoOrPrimaName,
+  isTestoPrimaCombinedName,
+  TESTO_PRIMA_LABEL,
+} from '../lib/medicationUtils';
 import { ConfirmDialog } from './ConfirmDialog';
 
 interface DailyLogViewProps {
@@ -17,7 +24,7 @@ interface DailyLogViewProps {
 }
 
 const EXERCISE_PRESETS = ['Caminata', 'Fuerza', 'Cardio', 'Mixto', 'Descanso'];
-const MED_PRESETS = ['Mounjaro', 'Retatrutida'];
+const MED_PRESETS = ['Mounjaro', 'Retatrutida', TESTO_PRIMA_LABEL];
 
 function numToInput(v: number | null | undefined): string {
   return v === null || v === undefined ? '' : String(v);
@@ -81,10 +88,14 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
   const [volumeMl, setVolumeMl] = useState('');
   const [concentrationMgMl, setConcentrationMgMl] = useState('');
   const [medNotes, setMedNotes] = useState('');
+  // Dedicated combined Testo + Prima control box
+  const [testoPrimaChecked, setTestoPrimaChecked] = useState(false);
+  const [testoPrimaVolumeMl, setTestoPrimaVolumeMl] = useState('');
+  const [testoPrimaDetail, setTestoPrimaDetail] = useState('');
   const [savingMed, setSavingMed] = useState(false);
   const [medFeedback, setMedFeedback] = useState<string | null>(null);
   const [medError, setMedError] = useState<string | null>(null);
-  const [medToDelete, setMedToDelete] = useState<MedicationLog | null>(null);
+  const [medToDelete, setMedToDelete] = useState<ConsolidatedMedicationLog | null>(null);
 
   useEffect(() => {
     setSubTab(initialSubTab);
@@ -168,40 +179,127 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
     }
   };
 
+  const isMainTestoPrima = isTestoOrPrimaName(medName);
+
   const handleMedSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setMedError(null);
     const parsedVol = parseNullableFloat(volumeMl);
     const parsedConc = parseNullableFloat(concentrationMgMl);
+    const parsedTpVol = parseNullableFloat(testoPrimaVolumeMl);
 
-    if (!medName.trim()) {
+    const hasMainEntry =
+      editingMedId !== null ||
+      (parsedVol !== null && parsedVol > 0) ||
+      isMainTestoPrima;
+    // Never trigger the secondary Testo + Prima box if the main form is already Testo + Prima
+    const hasTestoPrimaBox = !editingMedId && !isMainTestoPrima && testoPrimaChecked;
+
+    if (!hasMainEntry && !hasTestoPrimaBox) {
+      setMedError(
+        'Introduce un volumen en ml para el medicamento o marca la casilla de Testo + Prima.'
+      );
+      return;
+    }
+
+    if (hasMainEntry && !medName.trim()) {
       setMedError('Indica el nombre del medicamento.');
       return;
     }
-    if (parsedVol === null || parsedVol <= 0) {
-      setMedError('Introduce un volumen administrado válido en ml.');
+
+    if (editingMedId && (parsedVol === null || parsedVol < 0)) {
+      setMedError('Introduce un volumen válido en ml (0 o superior).');
+      return;
+    }
+
+    if (isMainTestoPrima && parsedVol !== null && parsedVol < 0) {
+      setMedError('El volumen de Testo + Prima no puede ser negativo.');
+      return;
+    }
+
+    if (hasTestoPrimaBox && parsedTpVol !== null && parsedTpVol < 0) {
+      setMedError('El volumen de Testo + Prima no puede ser negativo.');
       return;
     }
 
     setSavingMed(true);
     try {
-      await onSaveMedication({
-        id: editingMedId ?? `med-${medDate}-${Date.now()}`,
-        date: medDate,
-        medName: medName.trim(),
-        volumeMl: parsedVol,
-        concentrationMgMl: parsedConc,
-        notes: medNotes.trim() || null,
-      });
+      const savedLabels: string[] = [];
+
+      const saveUnifiedTestoPrima = async (
+        targetId: string | null,
+        vol: number,
+        conc: number | null,
+        noteText: string | null
+      ) => {
+        const sameDayTp = meds.filter(
+          (m) => m.date === medDate && isTestoOrPrimaName(m.medName)
+        );
+        const primaryId = targetId ?? sameDayTp[0]?.id ?? `med-tp-${medDate}-${Date.now()}`;
+
+        await onSaveMedication({
+          id: primaryId,
+          date: medDate,
+          medName: TESTO_PRIMA_LABEL,
+          volumeMl: vol,
+          concentrationMgMl: conc,
+          notes: noteText || 'Control conjunto Testo + Prima',
+        });
+
+        // Clean up any legacy duplicate Testo/Prima rows on that exact same day
+        const extraDuplicates = sameDayTp.filter((m) => m.id !== primaryId);
+        for (const dup of extraDuplicates) {
+          await onDeleteMedication(dup.id);
+        }
+
+        savedLabels.push(vol > 0 ? `${TESTO_PRIMA_LABEL} (${vol} ml)` : TESTO_PRIMA_LABEL);
+      };
+
+      if (hasMainEntry) {
+        if (isMainTestoPrima) {
+          const tpVol = parsedVol ?? 0;
+          await saveUnifiedTestoPrima(
+            editingMedId,
+            tpVol,
+            parsedConc,
+            medNotes.trim() || null
+          );
+        } else if (parsedVol !== null) {
+          await onSaveMedication({
+            id: editingMedId ?? `med-${medDate}-${Date.now()}`,
+            date: medDate,
+            medName: medName.trim(),
+            volumeMl: parsedVol,
+            concentrationMgMl: parsedConc,
+            notes: medNotes.trim() || null,
+          });
+          savedLabels.push(
+            parsedVol > 0 ? `${medName.trim()} (${parsedVol} ml)` : `${medName.trim()}`
+          );
+        }
+      }
+
+      if (hasTestoPrimaBox) {
+        const tpVol = parsedTpVol ?? 0;
+        const combinedNotes = [testoPrimaDetail.trim(), !hasMainEntry ? medNotes.trim() : '']
+          .filter(Boolean)
+          .join(' · ');
+
+        await saveUnifiedTestoPrima(null, tpVol, null, combinedNotes || null);
+      }
+
       setMedFeedback(
         editingMedId
           ? 'Administración actualizada.'
-          : `Registrado ${medName.trim()} (${parsedVol} ml)`
+          : `Registrado: ${savedLabels.join(' + ')}`
       );
       setEditingMedId(null);
       setVolumeMl('');
       setConcentrationMgMl('');
       setMedNotes('');
+      setTestoPrimaChecked(false);
+      setTestoPrimaVolumeMl('');
+      setTestoPrimaDetail('');
       setTimeout(() => setMedFeedback(null), 3500);
     } catch (err) {
       setMedError(err instanceof Error ? err.message : 'Error al guardar la medicación.');
@@ -210,7 +308,9 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
     }
   };
 
-  const sortedMeds = [...meds].sort((a, b) => b.date.localeCompare(a.date));
+  const sortedMeds = consolidateAllMedications(meds).sort((a, b) =>
+    b.date.localeCompare(a.date)
+  );
 
   return (
     <div className="space-y-6">
@@ -434,7 +534,12 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
                   <button
                     key={preset}
                     type="button"
-                    onClick={() => setMedName(preset)}
+                    onClick={() => {
+                      setMedName(preset);
+                      if (isTestoPrimaCombinedName(preset)) {
+                        setTestoPrimaChecked(false);
+                      }
+                    }}
                     className={`min-h-[40px] px-4 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
                       medName === preset
                         ? 'bg-[#B7FF00] text-black border-[#B7FF00]'
@@ -448,7 +553,12 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
               <input
                 type="text"
                 value={medName}
-                onChange={(e) => setMedName(e.target.value)}
+                onChange={(e) => {
+                  setMedName(e.target.value);
+                  if (isTestoOrPrimaName(e.target.value)) {
+                    setTestoPrimaChecked(false);
+                  }
+                }}
                 placeholder="Nombre del medicamento"
                 className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#080B08] border border-[#2c362c] text-sm text-white focus:outline-none focus:border-[#B7FF00]"
               />
@@ -506,6 +616,74 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
               />
             </label>
 
+            {/* Casilla combinada para controlar Testo + Prima (solo cuando el formulario principal es otro medicamento) */}
+            {!editingMedId && !isMainTestoPrima && (
+              <div
+                className={`rounded-xl border p-3.5 space-y-3 transition-colors ${
+                  testoPrimaChecked
+                    ? 'bg-[#080B08] border-[#B7FF00]/60'
+                    : 'bg-[#080B08]/70 border-[#2c362c]'
+                }`}
+              >
+                <label className="flex items-center justify-between gap-3 cursor-pointer select-none min-h-[36px]">
+                  <div className="flex items-center gap-3">
+                    <input
+                      type="checkbox"
+                      checked={testoPrimaChecked}
+                      onChange={(e) => setTestoPrimaChecked(e.target.checked)}
+                      className="w-5 h-5 rounded accent-[#B7FF00] cursor-pointer"
+                    />
+                    <div>
+                      <span className="text-sm font-semibold text-white block leading-tight">
+                        Testo + Prima
+                      </span>
+                      <span className="text-[11px] text-[#A0A0A0]">
+                        Añadir también Testo + Prima juntos en esta misma fecha (1 registro único por día)
+                      </span>
+                    </div>
+                  </div>
+                </label>
+
+                {testoPrimaChecked && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1 border-t border-[#263026]">
+                    <label className="block space-y-1">
+                      <span className="text-[11px] text-[#A0A0A0] block">
+                        Volumen total ml (opcional)
+                      </span>
+                      <input
+                        type="number"
+                        inputMode="decimal"
+                        step="0.05"
+                        min="0"
+                        value={testoPrimaVolumeMl}
+                        onChange={(e) => setTestoPrimaVolumeMl(e.target.value)}
+                        placeholder="Ej. 1.0"
+                        className="w-full min-h-[42px] px-3 rounded-xl bg-[#191F19] border border-[#334233] text-sm font-mono text-[#B7FF00] tabular-nums focus:outline-none focus:border-[#B7FF00]"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-[11px] text-[#A0A0A0] block">
+                        Detalle Testo / Prima (opcional)
+                      </span>
+                      <input
+                        type="text"
+                        value={testoPrimaDetail}
+                        onChange={(e) => setTestoPrimaDetail(e.target.value)}
+                        placeholder="Ej. Testo 0.5 ml + Prima 0.5 ml"
+                        className="w-full min-h-[42px] px-3 rounded-xl bg-[#191F19] border border-[#2c362c] text-xs text-white placeholder:text-[#4c574c] focus:outline-none focus:border-[#B7FF00]"
+                      />
+                    </label>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {!editingMedId && isMainTestoPrima && (
+              <div className="rounded-xl border border-[#B7FF00]/30 bg-[#080B08] px-3.5 py-2.5 text-[11px] text-[#A0A0A0]">
+                <strong className="text-[#B7FF00]">Testo + Prima (juntas):</strong> se guarda como un único día combinado en tu historial. Si ya existe en esta fecha, se actualiza sin duplicar.
+              </div>
+            )}
+
             <p className="text-[11px] text-[#A0A0A0] leading-relaxed border-t border-[#263026] pt-3">
               El volumen en ml y la cantidad en mg son unidades distintas. RETAFIT conserva exactamente los ml introducidos y nunca convierte a mg sin una concentración declarada, ni emite pautas médicas.
             </p>
@@ -559,7 +737,7 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
                         <span className="font-semibold text-white">{m.medName}</span>
                         <span className="text-[#A0A0A0]" aria-hidden="true">·</span>
                         <span className="font-mono font-bold text-[#B7FF00] tabular-nums">
-                          {m.volumeMl} ml
+                          {m.volumeMl > 0 ? `${m.volumeMl} ml` : 'Registrado'}
                         </span>
                         {m.concentrationMgMl !== null && (
                           <>
@@ -634,7 +812,9 @@ export const DailyLogView: React.FC<DailyLogViewProps> = ({
         onCancel={() => setMedToDelete(null)}
         onConfirm={async () => {
           if (medToDelete) {
-            await onDeleteMedication(medToDelete.id);
+            for (const id of medToDelete.sourceIds) {
+              await onDeleteMedication(id);
+            }
             setMedToDelete(null);
           }
         }}

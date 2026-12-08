@@ -1,5 +1,5 @@
 import { createClient, SupabaseClient, User } from '@supabase/supabase-js';
-import { DailyLog, MedicationLog, UserProfile } from '../types/retafit';
+import { DailyLog, MedicationLog, ProgressReport, UserProfile } from '../types/retafit';
 import { DEFAULT_PROFILE } from '../data/initialData';
 
 function normalizeSupabaseUrl(raw: string | undefined): string {
@@ -309,6 +309,18 @@ export interface CloudUserData {
   profile: UserProfile;
   dailyLogs: DailyLog[];
   medicationLogs: MedicationLog[];
+  progressReports: ProgressReport[];
+  reportsTableReady: boolean;
+}
+
+function isMissingTableError(err: { code?: string; message?: string } | null): boolean {
+  if (!err) return false;
+  const msg = (err.message ?? '').toLowerCase();
+  return (
+    err.code === '42P01' ||
+    err.code === 'PGRST205' ||
+    msg.includes('progress_reports') && (msg.includes('does not exist') || msg.includes('schema cache'))
+  );
 }
 
 export async function fetchUserCloudData(user: User): Promise<CloudUserData> {
@@ -316,7 +328,7 @@ export async function fetchUserCloudData(user: User): Promise<CloudUserData> {
     throw new Error('Supabase no está configurado.');
   }
 
-  const [profileRes, logsRes, medsRes] = await Promise.all([
+  const [profileRes, logsRes, medsRes, reportsRes] = await Promise.all([
     supabase.from('user_profiles').select('*').eq('id', user.id).maybeSingle(),
     supabase
       .from('daily_logs')
@@ -328,11 +340,56 @@ export async function fetchUserCloudData(user: User): Promise<CloudUserData> {
       .select('*')
       .eq('user_id', user.id)
       .order('med_date', { ascending: true }),
+    supabase
+      .from('progress_reports')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('end_date', { ascending: false }),
   ]);
 
   if (profileRes.error) throw profileRes.error;
   if (logsRes.error) throw logsRes.error;
   if (medsRes.error) throw medsRes.error;
+
+  let reportsTableReady = true;
+  let progressReports: ProgressReport[] = [];
+
+  if (reportsRes.error) {
+    if (isMissingTableError(reportsRes.error)) {
+      reportsTableReady = false;
+    } else {
+      throw reportsRes.error;
+    }
+  } else {
+    progressReports = (reportsRes.data ?? []).map((r) => ({
+      id: r.id,
+      periodType: r.period_type === 'monthly' ? 'monthly' : 'weekly',
+      periodKey: r.period_key,
+      periodLabel: r.period_label,
+      startDate: r.start_date,
+      endDate: r.end_date,
+      createdAt: r.updated_at ?? r.created_at,
+      summaryText: r.summary_text,
+      findings: Array.isArray(r.findings) ? r.findings : [],
+      recommendations: Array.isArray(r.recommendations) ? r.recommendations : [],
+      metrics: r.metrics ?? {
+        daysLogged: 0,
+        weightDays: 0,
+        startWeight: null,
+        endWeight: null,
+        weightDeltaKg: null,
+        avgCalories: null,
+        avgProteinG: null,
+        avgCarbsG: null,
+        avgFatG: null,
+        avgActiveCalories: null,
+        avgSteps: null,
+        avgExerciseMin: null,
+        estimatedDeficitKcal: null,
+        medicationsSummary: [],
+      },
+    }));
+  }
 
   let profile: UserProfile = { ...DEFAULT_PROFILE };
   if (profileRes.data) {
@@ -382,7 +439,7 @@ export async function fetchUserCloudData(user: User): Promise<CloudUserData> {
     updatedAt: r.updated_at,
   }));
 
-  return { profile, dailyLogs, medicationLogs };
+  return { profile, dailyLogs, medicationLogs, progressReports, reportsTableReady };
 }
 
 export async function upsertUserProfileCloud(userId: string, profile: UserProfile): Promise<void> {
@@ -527,12 +584,104 @@ export async function batchInsertMedicationLogsCloud(
   if (error) throw error;
 }
 
+export async function upsertProgressReportCloud(
+  userId: string,
+  report: ProgressReport
+): Promise<{ report: ProgressReport; synced: boolean }> {
+  if (!supabase) return { report, synced: false };
+  const { data, error } = await supabase
+    .from('progress_reports')
+    .upsert(
+      {
+        user_id: userId,
+        period_type: report.periodType,
+        period_key: report.periodKey,
+        period_label: report.periodLabel,
+        start_date: report.startDate,
+        end_date: report.endDate,
+        summary_text: report.summaryText,
+        findings: report.findings,
+        recommendations: report.recommendations,
+        metrics: report.metrics,
+      },
+      { onConflict: 'user_id,period_type,period_key' }
+    )
+    .select()
+    .single();
+
+  if (error) {
+    if (isMissingTableError(error)) {
+      return { report, synced: false };
+    }
+    throw error;
+  }
+
+  return {
+    report: {
+      ...report,
+      id: data.id,
+      createdAt: data.updated_at ?? data.created_at,
+    },
+    synced: true,
+  };
+}
+
+export async function deleteProgressReportCloud(
+  userId: string,
+  report: ProgressReport
+): Promise<boolean> {
+  if (!supabase) return false;
+  const { error } = await supabase
+    .from('progress_reports')
+    .delete()
+    .eq('user_id', userId)
+    .eq('period_type', report.periodType)
+    .eq('period_key', report.periodKey);
+
+  if (error) {
+    if (isMissingTableError(error)) return false;
+    throw error;
+  }
+  return true;
+}
+
+export async function batchUpsertProgressReportsCloud(
+  userId: string,
+  reports: ProgressReport[]
+): Promise<boolean> {
+  if (!supabase || reports.length === 0) return true;
+  const rows = reports.map((r) => ({
+    user_id: userId,
+    period_type: r.periodType,
+    period_key: r.periodKey,
+    period_label: r.periodLabel,
+    start_date: r.startDate,
+    end_date: r.endDate,
+    summary_text: r.summaryText,
+    findings: r.findings,
+    recommendations: r.recommendations,
+    metrics: r.metrics,
+  }));
+
+  const { error } = await supabase
+    .from('progress_reports')
+    .upsert(rows, { onConflict: 'user_id,period_type,period_key' });
+
+  if (error) {
+    if (isMissingTableError(error)) return false;
+    throw error;
+  }
+  return true;
+}
+
 export async function clearAllUserDataCloud(userId: string): Promise<void> {
   if (!supabase) return;
-  const [d1, d2] = await Promise.all([
+  const [d1, d2, d3] = await Promise.all([
     supabase.from('daily_logs').delete().eq('user_id', userId),
     supabase.from('medication_logs').delete().eq('user_id', userId),
+    supabase.from('progress_reports').delete().eq('user_id', userId),
   ]);
   if (d1.error) throw d1.error;
   if (d2.error) throw d2.error;
+  if (d3.error && !isMissingTableError(d3.error)) throw d3.error;
 }

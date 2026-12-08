@@ -14,7 +14,15 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { DailyLog, DateRangePreset, MedicationLog, UserProfile } from '../types/retafit';
+import { BookmarkCheck, BookmarkPlus, ClipboardList, Target } from 'lucide-react';
+import {
+  DailyLog,
+  DateRangePreset,
+  MedicationLog,
+  ProgressReport,
+  ReportPeriodType,
+  UserProfile,
+} from '../types/retafit';
 import {
   buildChartSeries,
   computePeriodComparison,
@@ -23,11 +31,15 @@ import {
   MOUNJARO_START,
   RETATRUTIDA_START,
 } from '../lib/calculations';
+import { generateProgressReport, getAvailableReportPeriods } from '../lib/reportEngine';
 
 interface ChartsViewProps {
   logs: DailyLog[];
   meds: MedicationLog[];
   profile: UserProfile;
+  savedReports: ProgressReport[];
+  onSaveReport: (report: ProgressReport) => Promise<void>;
+  onNavigateToHistory: () => void;
 }
 
 function shiftIsoDate(dateStr: string, deltaDays: number): string {
@@ -44,10 +56,44 @@ function fmt(val: number | null, unit = '', dec = 0): string {
   })}${unit ? ` ${unit}` : ''}`;
 }
 
-export const ChartsView: React.FC<ChartsViewProps> = ({ logs, meds, profile }) => {
+export const ChartsView: React.FC<ChartsViewProps> = ({
+  logs,
+  meds,
+  profile,
+  savedReports,
+  onSaveReport,
+  onNavigateToHistory,
+}) => {
   const [preset, setPreset] = useState<DateRangePreset>('all');
   const [customStart, setCustomStart] = useState('2026-11-04');
   const [customEnd, setCustomEnd] = useState('2026-11-30');
+  const [reportType, setReportType] = useState<ReportPeriodType>('weekly');
+  const [selectedPeriodKey, setSelectedPeriodKey] = useState<string>('');
+  const [savingReport, setSavingReport] = useState(false);
+
+  const availablePeriods = useMemo(
+    () => getAvailableReportPeriods(logs, meds, reportType),
+    [logs, meds, reportType]
+  );
+
+  const activePeriod = useMemo(() => {
+    if (availablePeriods.length === 0) return null;
+    return (
+      availablePeriods.find((p) => p.periodKey === selectedPeriodKey) ?? availablePeriods[0]
+    );
+  }, [availablePeriods, selectedPeriodKey]);
+
+  const activeReport = useMemo(() => {
+    if (!activePeriod) return null;
+    return generateProgressReport(logs, meds, profile, activePeriod);
+  }, [logs, meds, profile, activePeriod]);
+
+  const isAlreadySaved = useMemo(() => {
+    if (!activeReport) return false;
+    return savedReports.some(
+      (r) => r.periodType === activeReport.periodType && r.periodKey === activeReport.periodKey
+    );
+  }, [savedReports, activeReport]);
 
   const fullSeries = useMemo(() => buildChartSeries(logs, meds, profile), [logs, meds, profile]);
 
@@ -477,6 +523,209 @@ export const ChartsView: React.FC<ChartsViewProps> = ({ logs, meds, profile }) =
         <p className="text-xs text-[#A0A0A0] leading-relaxed border-t border-[#263026] pt-4">
           Nota metodológica: los datos anteriores son observaciones descriptivas de cada periodo. Cuando un periodo cuenta con un único pesaje no se calcula variación dentro del propio tramo (se muestra «—» sin inventar datos). Las variaciones ponderales dependen de múltiples factores simultáneos como ingesta calórica, proteínas, actividad física, hidratación y adherencia, por lo que no deben atribuirse automáticamente de forma exclusiva a la medicación.
         </p>
+      </section>
+
+      {/* 10. Interpretación semanal / mensual y recomendaciones */}
+      <section className="rounded-2xl bg-[#191F19] border border-[#B7FF00]/30 p-5 sm:p-6 space-y-6">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div>
+            <h2 className="font-display text-xl font-bold text-white flex items-center gap-2">
+              <ClipboardList className="w-5 h-5 text-[#B7FF00] shrink-0" />
+              <span>10. Interpretación y recomendaciones para tu objetivo</span>
+            </h2>
+            <p className="text-xs text-[#A0A0A0] mt-1">
+              Análisis automático de calorías, macros, peso, actividad física y medicación al cierre de cada semana o mes.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#080B08] border border-[#263026]">
+              <button
+                type="button"
+                onClick={() => {
+                  setReportType('weekly');
+                  setSelectedPeriodKey('');
+                }}
+                className={`min-h-[38px] px-3.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                  reportType === 'weekly'
+                    ? 'bg-[#B7FF00] text-black'
+                    : 'text-[#A0A0A0] hover:text-white'
+                }`}
+              >
+                Semanal
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setReportType('monthly');
+                  setSelectedPeriodKey('');
+                }}
+                className={`min-h-[38px] px-3.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                  reportType === 'monthly'
+                    ? 'bg-[#B7FF00] text-black'
+                    : 'text-[#A0A0A0] hover:text-white'
+                }`}
+              >
+                Mensual
+              </button>
+            </div>
+
+            {availablePeriods.length > 0 && activePeriod && (
+              <select
+                value={activePeriod.periodKey}
+                onChange={(e) => setSelectedPeriodKey(e.target.value)}
+                aria-label="Seleccionar periodo de informe"
+                className="min-h-[42px] px-3 rounded-xl bg-[#080B08] border border-[#2c362c] text-xs font-mono text-white focus:outline-none focus:border-[#B7FF00]"
+              >
+                {availablePeriods.map((p) => (
+                  <option key={p.periodKey} value={p.periodKey}>
+                    {p.periodLabel} ({p.daysCount} d)
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+        </div>
+
+        {!activeReport ? (
+          <p className="text-sm text-[#A0A0A0] py-6 text-center">
+            Registra días en la app para generar la interpretación semanal y mensual.
+          </p>
+        ) : (
+          <div className="space-y-5">
+            {/* Period Metrics Snapshot */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+              {[
+                {
+                  label: 'Variación peso',
+                  value:
+                    activeReport.metrics.weightDeltaKg !== null
+                      ? `${activeReport.metrics.weightDeltaKg > 0 ? '+' : ''}${fmt(activeReport.metrics.weightDeltaKg, 'kg', 2)}`
+                      : fmt(activeReport.metrics.endWeight, 'kg', 2),
+                  accent: (activeReport.metrics.weightDeltaKg ?? 0) < 0,
+                },
+                {
+                  label: 'Media calorías',
+                  value: fmt(activeReport.metrics.avgCalories, 'kcal'),
+                  accent: true,
+                },
+                {
+                  label: 'Media proteínas',
+                  value: fmt(activeReport.metrics.avgProteinG, 'g'),
+                  accent:
+                    (activeReport.metrics.avgProteinG ?? 0) >= profile.targetProteinG,
+                },
+                {
+                  label: 'Calorías activas',
+                  value: fmt(activeReport.metrics.avgActiveCalories, 'kcal'),
+                },
+                {
+                  label: 'Déficit estimado',
+                  value:
+                    activeReport.metrics.estimatedDeficitKcal !== null
+                      ? `${activeReport.metrics.estimatedDeficitKcal >= 0 ? '-' : '+'}${fmt(Math.abs(activeReport.metrics.estimatedDeficitKcal), 'kcal')}`
+                      : '—',
+                  accent: (activeReport.metrics.estimatedDeficitKcal ?? 0) > 0,
+                },
+              ].map((stat) => (
+                <div
+                  key={stat.label}
+                  className="rounded-xl bg-[#080B08] border border-[#263026] p-3.5"
+                >
+                  <span className="text-[11px] text-[#A0A0A0] block">{stat.label}</span>
+                  <span
+                    className={`font-mono text-base sm:text-lg font-bold tabular-nums mt-1 block ${
+                      stat.accent ? 'text-[#B7FF00]' : 'text-white'
+                    }`}
+                  >
+                    {stat.value}
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            <p className="text-sm text-white font-medium leading-relaxed">
+              {activeReport.summaryText}
+            </p>
+
+            {/* Interpretation & Recommendations columns */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+              <div className="rounded-xl bg-[#080B08] border border-[#263026] p-4 sm:p-5 space-y-3">
+                <h3 className="font-display text-sm font-bold text-white">
+                  Interpretación de datos del periodo
+                </h3>
+                <ul className="space-y-2.5 text-xs text-[#A0A0A0] leading-relaxed">
+                  {activeReport.findings.map((line, i) => (
+                    <li key={i} className="flex items-start gap-2.5">
+                      <span className="font-mono text-[#B7FF00] font-bold shrink-0">
+                        0{i + 1}.
+                      </span>
+                      <span>{line}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+
+              <div className="rounded-xl bg-[#080B08] border border-[#B7FF00]/25 p-4 sm:p-5 space-y-3">
+                <h3 className="font-display text-sm font-bold text-[#B7FF00] flex items-center gap-2">
+                  <Target className="w-4 h-4 shrink-0" />
+                  <span>Recomendaciones para conseguir tu objetivo</span>
+                </h3>
+                <ul className="space-y-2.5 text-xs text-white/90 leading-relaxed">
+                  {activeReport.recommendations.map((rec, i) => (
+                    <li key={i} className="flex items-start gap-2.5">
+                      <span className="font-mono text-[#B7FF00] font-bold shrink-0">→</span>
+                      <span>{rec}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-[#263026]">
+              <span className="text-xs text-[#A0A0A0]">
+                {isAlreadySaved
+                  ? 'Este informe ya está archivado en tu Historial. Puedes actualizarlo si añadiste nuevos registros.'
+                  : 'Guarda esta interpretación para conservar la evolución semana a semana y mes a mes en tu Historial.'}
+              </span>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={onNavigateToHistory}
+                  className="min-h-[42px] px-4 rounded-xl bg-[#080B08] border border-[#2c362c] text-xs font-semibold text-white hover:border-[#B7FF00] transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  Ver informes en Historial ({savedReports.length})
+                </button>
+                <button
+                  type="button"
+                  disabled={savingReport}
+                  onClick={async () => {
+                    setSavingReport(true);
+                    try {
+                      await onSaveReport(activeReport);
+                    } finally {
+                      setSavingReport(false);
+                    }
+                  }}
+                  className="min-h-[42px] px-5 rounded-xl bg-[#B7FF00] text-black font-bold text-xs hover:bg-[#c8ff33] active:scale-[0.98] transition-all inline-flex items-center gap-2 whitespace-nowrap cursor-pointer disabled:opacity-60"
+                >
+                  {isAlreadySaved ? (
+                    <BookmarkCheck className="w-4 h-4" />
+                  ) : (
+                    <BookmarkPlus className="w-4 h-4" />
+                  )}
+                  <span>
+                    {savingReport
+                      ? 'Guardando...'
+                      : isAlreadySaved
+                      ? 'Actualizar en Historial'
+                      : 'Guardar en Historial'}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </section>
     </div>
   );

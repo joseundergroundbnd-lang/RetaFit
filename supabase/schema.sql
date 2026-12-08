@@ -160,3 +160,51 @@ drop policy if exists "medication_logs_delete_own" on public.medication_logs;
 create policy "medication_logs_delete_own"
   on public.medication_logs for delete
   using (auth.uid() = user_id);
+
+-- 4. Informes de interpretación semanal y mensual guardados en historial
+create table if not exists public.progress_reports (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  period_type text not null check (period_type in ('weekly', 'monthly')),
+  period_key text not null,
+  period_label text not null,
+  start_date date not null,
+  end_date date not null,
+  summary_text text not null,
+  findings jsonb not null default '[]'::jsonb,
+  recommendations jsonb not null default '[]'::jsonb,
+  metrics jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  constraint progress_reports_user_period_unique unique (user_id, period_type, period_key)
+);
+
+create index if not exists idx_progress_reports_user_end on public.progress_reports (user_id, end_date desc);
+
+drop trigger if exists trg_progress_reports_updated_at on public.progress_reports;
+create trigger trg_progress_reports_updated_at
+  before update on public.progress_reports
+  for each row execute function public.set_updated_at();
+
+alter table public.progress_reports enable row level security;
+
+drop policy if exists "progress_reports_select_own" on public.progress_reports;
+create policy "progress_reports_select_own"
+  on public.progress_reports for select
+  using (auth.uid() = user_id);
+
+drop policy if exists "progress_reports_insert_own" on public.progress_reports;
+create policy "progress_reports_insert_own"
+  on public.progress_reports for insert
+  with check (auth.uid() = user_id);
+
+drop policy if exists "progress_reports_update_own" on public.progress_reports;
+create policy "progress_reports_update_own"
+  on public.progress_reports for update
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
+
+drop policy if exists "progress_reports_delete_own" on public.progress_reports;
+create policy "progress_reports_delete_own"
+  on public.progress_reports for delete
+  using (auth.uid() = user_id);

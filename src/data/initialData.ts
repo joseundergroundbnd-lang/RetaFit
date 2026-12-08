@@ -2,6 +2,7 @@ import {
   DailyLog,
   InitialImportRecord,
   MedicationLog,
+  ProgressReport,
   RetafitBackupPayload,
   UserProfile,
 } from '../types/retafit';
@@ -105,6 +106,7 @@ export interface ParsedImportResult {
   dailyLogs: DailyLog[];
   medicationLogs: MedicationLog[];
   profile?: Partial<UserProfile>;
+  progressReports?: ProgressReport[];
 }
 
 export function parseImportedJson(rawText: string): ParsedImportResult {
@@ -146,10 +148,18 @@ export function parseImportedJson(rawText: string): ParsedImportResult {
         notes: typeof item.notes === 'string' && item.notes.trim() ? item.notes.trim() : null,
       }));
 
+    const progressReports: ProgressReport[] = Array.isArray(payload.progressReports)
+      ? payload.progressReports.filter(
+          (r): r is ProgressReport =>
+            Boolean(r && r.periodKey && r.periodType && r.summaryText)
+        )
+      : [];
+
     return {
       dailyLogs,
       medicationLogs,
       profile: payload.profile,
+      progressReports,
     };
   }
 

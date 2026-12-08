@@ -1,4 +1,10 @@
-import { DailyLog, MedicationLog, RetafitBackupPayload, UserProfile } from '../types/retafit';
+import {
+  DailyLog,
+  MedicationLog,
+  ProgressReport,
+  RetafitBackupPayload,
+  UserProfile,
+} from '../types/retafit';
 import { sortLogsAsc } from './calculations';
 
 function triggerDownload(content: string, filename: string, mimeType: string) {
@@ -16,16 +22,18 @@ function triggerDownload(content: string, filename: string, mimeType: string) {
 export function exportFullBackupJson(
   profile: UserProfile,
   dailyLogs: DailyLog[],
-  medicationLogs: MedicationLog[]
+  medicationLogs: MedicationLog[],
+  progressReports: ProgressReport[] = []
 ): string {
   const exportedAt = new Date().toISOString();
   const payload: RetafitBackupPayload = {
     app: 'RETAFIT',
-    version: 1,
+    version: 2,
     exportedAt,
     profile,
     dailyLogs: sortLogsAsc(dailyLogs),
     medicationLogs: [...medicationLogs].sort((a, b) => a.date.localeCompare(b.date)),
+    progressReports,
   };
 
   const stamp = exportedAt.slice(0, 10);

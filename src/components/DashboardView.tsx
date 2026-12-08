@@ -21,6 +21,7 @@ import {
   formatFullDateEs,
   sortLogsAsc,
 } from '../lib/calculations';
+import { consolidateAllMedications } from '../lib/medicationUtils';
 
 interface DashboardViewProps {
   logs: DailyLog[];
@@ -49,6 +50,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   const summary = useMemo(() => computeDashboardSummary(logs, profile), [logs, profile]);
   const chartSeries = useMemo(() => buildChartSeries(logs, meds, profile), [logs, meds, profile]);
+  const consolidatedMedsCount = useMemo(() => consolidateAllMedications(meds).length, [meds]);
 
   const sortedLogs = useMemo(() => sortLogsAsc(logs), [logs]);
   const latestLog = sortedLogs[sortedLogs.length - 1] ?? null;
@@ -129,7 +131,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <p className="text-xs font-mono text-[#A0A0A0]">
-            {logs.length} días registrados · {meds.length} administraciones ·{' '}
+            {logs.length} días registrados · {consolidatedMedsCount} administraciones ·{' '}
             {summary.latestWeightDate
               ? `Último peso: ${formatFullDateEs(summary.latestWeightDate)}`
               : 'Sin registros de peso'}

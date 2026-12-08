@@ -14,7 +14,7 @@ import {
   User,
   X,
 } from 'lucide-react';
-import { DailyLog, MedicationLog, Sex, UserProfile } from '../types/retafit';
+import { DailyLog, MedicationLog, ProgressReport, Sex, UserProfile } from '../types/retafit';
 import { calculateBmrMifflinStJeor } from '../lib/calculations';
 import { ParsedImportResult, parseImportedJson } from '../data/initialData';
 import { exportFullBackupJson, exportRecordsCsv } from '../lib/exportUtils';
@@ -24,9 +24,11 @@ import schemaSqlRaw from '../../supabase/schema.sql?raw';
 interface SettingsBackupModalProps {
   open: boolean;
   onClose: () => void;
+  initialTab?: 'perfil' | 'copias' | 'supabase';
   profile: UserProfile;
   logs: DailyLog[];
   meds: MedicationLog[];
+  progressReports: ProgressReport[];
   isSupabaseConfigured: boolean;
   userEmail: string | null;
   onSaveProfile: (next: UserProfile) => Promise<void>;
@@ -53,9 +55,11 @@ const SQL_SNIPPET_LINK = 'Disponible en /supabase/schema.sql';
 export const SettingsBackupModal: React.FC<SettingsBackupModalProps> = ({
   open,
   onClose,
+  initialTab = 'perfil',
   profile,
   logs,
   meds,
+  progressReports,
   isSupabaseConfigured,
   userEmail,
   onSaveProfile,
@@ -66,7 +70,7 @@ export const SettingsBackupModal: React.FC<SettingsBackupModalProps> = ({
   onSignOut,
   onOpenAuthModal,
 }) => {
-  const [tab, setTab] = useState<'perfil' | 'copias' | 'supabase'>('perfil');
+  const [tab, setTab] = useState<'perfil' | 'copias' | 'supabase'>(initialTab);
   const [draft, setDraft] = useState<UserProfile>(profile);
   const [savingProfile, setSavingProfile] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -75,8 +79,9 @@ export const SettingsBackupModal: React.FC<SettingsBackupModalProps> = ({
   useEffect(() => {
     if (open) {
       setDraft(profile);
+      setTab(initialTab);
     }
-  }, [open, profile]);
+  }, [open, profile, initialTab]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [jsonText, setJsonText] = useState('');
@@ -402,7 +407,7 @@ export const SettingsBackupModal: React.FC<SettingsBackupModalProps> = ({
                   <button
                     type="button"
                     onClick={async () => {
-                      const ts = exportFullBackupJson(profile, logs, meds);
+                      const ts = exportFullBackupJson(profile, logs, meds, progressReports);
                       await onUpdateBackupTimestamp(ts);
                       showMsg('Copia de seguridad JSON descargada.');
                     }}

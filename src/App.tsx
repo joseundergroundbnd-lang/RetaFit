@@ -12,7 +12,13 @@ import {
 } from 'lucide-react';
 import { User } from '@supabase/supabase-js';
 import { AnimatePresence, motion } from 'motion/react';
-import { DailyLog, MainTab, MedicationLog, UserProfile } from './types/retafit';
+import {
+  DailyLog,
+  MainTab,
+  MedicationLog,
+  ProgressReport,
+  UserProfile,
+} from './types/retafit';
 import {
   buildInitialData,
   DEFAULT_PROFILE,
@@ -21,16 +27,20 @@ import {
 import {
   batchInsertMedicationLogsCloud,
   batchUpsertDailyLogsCloud,
+  batchUpsertProgressReportsCloud,
   clearAllUserDataCloud,
   deleteDailyLogCloud,
   deleteMedicationLogCloud,
+  deleteProgressReportCloud,
   fetchUserCloudData,
   isSupabaseConfigured,
   supabase,
   upsertDailyLogCloud,
   upsertMedicationLogCloud,
+  upsertProgressReportCloud,
   upsertUserProfileCloud,
 } from './lib/supabase';
+import { generateProgressReport, getAvailableReportPeriods } from './lib/reportEngine';
 import { RetafitLogo } from './components/RetafitLogo';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { DashboardView } from './components/DashboardView';
@@ -39,6 +49,55 @@ import { ChartsView } from './components/ChartsView';
 import { HistoryView } from './components/HistoryView';
 import { SettingsBackupModal } from './components/SettingsBackupModal';
 import { AuthScreen } from './components/AuthScreen';
+
+function getLocalTodayIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function getFallbackReportsKey(userId: string | null): string {
+  return `retafit_progress_reports_${userId ?? 'local'}`;
+}
+
+function readFallbackReports(userId: string | null): ProgressReport[] {
+  try {
+    const raw = window.localStorage.getItem(getFallbackReportsKey(userId));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as ProgressReport[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeFallbackReports(userId: string | null, reports: ProgressReport[]): void {
+  try {
+    window.localStorage.setItem(getFallbackReportsKey(userId), JSON.stringify(reports));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function sortReportsDesc(reports: ProgressReport[]): ProgressReport[] {
+  return [...reports].sort((a, b) => {
+    const endCmp = b.endDate.localeCompare(a.endDate);
+    if (endCmp !== 0) return endCmp;
+    return b.periodType.localeCompare(a.periodType);
+  });
+}
+
+function mergeReportsByKey(
+  primary: ProgressReport[],
+  secondary: ProgressReport[]
+): ProgressReport[] {
+  const map = new Map<string, ProgressReport>();
+  secondary.forEach((r) => map.set(`${r.periodType}|${r.periodKey}`, r));
+  primary.forEach((r) => map.set(`${r.periodType}|${r.periodKey}`, r));
+  return sortReportsDesc(Array.from(map.values()));
+}
 
 export default function App() {
   const initialLocal = React.useMemo(() => buildInitialData(), []);
@@ -54,6 +113,10 @@ export default function App() {
   const [medicationLogs, setMedicationLogs] = useState<MedicationLog[]>(
     isSupabaseConfigured ? [] : initialLocal.medicationLogs
   );
+  const [progressReports, setProgressReports] = useState<ProgressReport[]>(() =>
+    isSupabaseConfigured ? [] : readFallbackReports(null)
+  );
+  const [reportsTableReady, setReportsTableReady] = useState<boolean>(true);
 
   // Auth & Sync State
   const [user, setUser] = useState<User | null>(null);
@@ -64,8 +127,19 @@ export default function App() {
   const [offerInitialCloudSeed, setOfferInitialCloudSeed] = useState<boolean>(false);
 
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<'perfil' | 'copias' | 'supabase'>(
+    'perfil'
+  );
   const [showAuthModal, setShowAuthModal] = useState<boolean>(false);
   const [dismissSetupBanner, setDismissSetupBanner] = useState<boolean>(false);
+
+  const dismissedAutoReportKeysRef = React.useRef<Set<string>>(new Set());
+  const autoArchivingRef = React.useRef<boolean>(false);
+
+  const openSettingsModal = useCallback((initialTab: 'perfil' | 'copias' | 'supabase' = 'perfil') => {
+    setSettingsInitialTab(initialTab);
+    setSettingsOpen(true);
+  }, []);
 
   const markSaved = useCallback((customLabel?: string) => {
     const time = new Date().toLocaleTimeString('es-ES', {
@@ -87,6 +161,24 @@ export default function App() {
       setProfile(data.profile);
       setDailyLogs(data.dailyLogs);
       setMedicationLogs(data.medicationLogs);
+      setReportsTableReady(data.reportsTableReady);
+
+      const cachedLocal = readFallbackReports(currentUser.id);
+      if (data.reportsTableReady) {
+        const cloudKeys = new Set(data.progressReports.map((r) => `${r.periodType}|${r.periodKey}`));
+        const pendingUpload = cachedLocal.filter(
+          (r) => !cloudKeys.has(`${r.periodType}|${r.periodKey}`)
+        );
+        if (pendingUpload.length > 0) {
+          await batchUpsertProgressReportsCloud(currentUser.id, pendingUpload);
+        }
+        const merged = mergeReportsByKey(data.progressReports, pendingUpload);
+        setProgressReports(merged);
+        writeFallbackReports(currentUser.id, merged);
+      } else {
+        setProgressReports(sortReportsDesc(cachedLocal));
+      }
+
       setOfferInitialCloudSeed(data.dailyLogs.length === 0 && data.medicationLogs.length === 0);
       if (data.dailyLogs.length > 0) {
         const latest = [...data.dailyLogs].sort((a, b) => a.date.localeCompare(b.date)).pop();
@@ -140,6 +232,7 @@ export default function App() {
         loadedUserIdRef.current = null;
         setDailyLogs([]);
         setMedicationLogs([]);
+        setProgressReports([]);
       }
     });
 
@@ -161,6 +254,61 @@ export default function App() {
       document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [loadCloudData]);
+
+  // Automatically archive completed weekly & monthly interpretations when data exists
+  useEffect(() => {
+    if (loadingCloud || dailyLogs.length === 0 || autoArchivingRef.current) return;
+    if (isSupabaseConfigured && !user) return;
+
+    const todayIso = getLocalTodayIso();
+    const existingKeys = new Set(progressReports.map((r) => `${r.periodType}|${r.periodKey}`));
+    const weeklyPeriods = getAvailableReportPeriods(dailyLogs, medicationLogs, 'weekly');
+    const monthlyPeriods = getAvailableReportPeriods(dailyLogs, medicationLogs, 'monthly');
+
+    const missingCompleted = [...weeklyPeriods, ...monthlyPeriods].filter((p) => {
+      const key = `${p.periodType}|${p.periodKey}`;
+      return (
+        p.endDate < todayIso &&
+        p.daysCount >= 3 &&
+        !existingKeys.has(key) &&
+        !dismissedAutoReportKeysRef.current.has(key)
+      );
+    });
+
+    if (missingCompleted.length === 0) return;
+
+    const generated = missingCompleted.map((p) =>
+      generateProgressReport(dailyLogs, medicationLogs, profile, p)
+    );
+
+    autoArchivingRef.current = true;
+    const userId = user?.id ?? null;
+
+    const persistAutoReports = async () => {
+      try {
+        if (isSupabaseConfigured && user && reportsTableReady) {
+          const synced = await batchUpsertProgressReportsCloud(user.id, generated);
+          if (!synced) setReportsTableReady(false);
+        }
+        setProgressReports((prev) => {
+          const next = mergeReportsByKey(generated, prev);
+          writeFallbackReports(userId, next);
+          return next;
+        });
+      } catch {
+        // Silent background fallback: keep in local cache without disrupting UX
+        setProgressReports((prev) => {
+          const next = mergeReportsByKey(generated, prev);
+          writeFallbackReports(userId, next);
+          return next;
+        });
+      } finally {
+        autoArchivingRef.current = false;
+      }
+    };
+
+    void persistAutoReports();
+  }, [dailyLogs, medicationLogs, profile, progressReports, loadingCloud, user, reportsTableReady]);
 
   // CRUD Handlers
   const handleSaveDailyLog = async (log: DailyLog) => {
@@ -221,6 +369,53 @@ export default function App() {
     markSaved('Perfil guardado');
   };
 
+  const handleSaveReport = async (report: ProgressReport) => {
+    let savedReport = report;
+    let syncedCloud = false;
+
+    if (isSupabaseConfigured && user) {
+      const res = await upsertProgressReportCloud(user.id, report);
+      savedReport = res.report;
+      syncedCloud = res.synced;
+      setReportsTableReady(res.synced);
+    }
+
+    dismissedAutoReportKeysRef.current.delete(`${savedReport.periodType}|${savedReport.periodKey}`);
+
+    setProgressReports((prev) => {
+      const next = mergeReportsByKey([savedReport], prev);
+      writeFallbackReports(user?.id ?? null, next);
+      return next;
+    });
+
+    markSaved(
+      isSupabaseConfigured && user
+        ? syncedCloud
+          ? 'Informe guardado en Supabase'
+          : 'Informe guardado en dispositivo'
+        : 'Informe guardado en historial'
+    );
+  };
+
+  const handleDeleteReport = async (report: ProgressReport) => {
+    if (isSupabaseConfigured && user && reportsTableReady) {
+      const synced = await deleteProgressReportCloud(user.id, report);
+      if (!synced) setReportsTableReady(false);
+    }
+
+    dismissedAutoReportKeysRef.current.add(`${report.periodType}|${report.periodKey}`);
+
+    setProgressReports((prev) => {
+      const next = prev.filter(
+        (r) => !(r.periodType === report.periodType && r.periodKey === report.periodKey)
+      );
+      writeFallbackReports(user?.id ?? null, next);
+      return next;
+    });
+
+    markSaved('Informe eliminado');
+  };
+
   const handleUpdateBackupTimestamp = async (iso: string) => {
     const next = { ...profile, lastBackupAt: iso };
     await handleSaveProfile(next);
@@ -255,11 +450,24 @@ export default function App() {
       (m) => !existingMedKeys.has(`${m.date}|${m.medName.toLowerCase()}|${m.volumeMl}`)
     );
 
+    const reportsToImport = parsed.progressReports ?? [];
+
     if (isSupabaseConfigured && user) {
       await Promise.all([
         batchUpsertDailyLogsCloud(user.id, logsToUpsert),
         batchInsertMedicationLogsCloud(user.id, medsToAdd),
       ]);
+      if (reportsToImport.length > 0) {
+        const syncedReports = await batchUpsertProgressReportsCloud(user.id, reportsToImport);
+        if (!syncedReports) {
+          setReportsTableReady(false);
+          setProgressReports((prev) => {
+            const next = mergeReportsByKey(reportsToImport, prev);
+            writeFallbackReports(user.id, next);
+            return next;
+          });
+        }
+      }
       if (parsed.profile) {
         const mergedProfile = { ...profile, ...parsed.profile };
         await upsertUserProfileCloud(user.id, mergedProfile);
@@ -273,6 +481,13 @@ export default function App() {
         return Array.from(map.values());
       });
       setMedicationLogs((prev) => [...prev, ...medsToAdd]);
+      if (reportsToImport.length > 0) {
+        setProgressReports((prev) => {
+          const next = mergeReportsByKey(reportsToImport, prev);
+          writeFallbackReports(null, next);
+          return next;
+        });
+      }
       if (parsed.profile) {
         setProfile((prev) => ({ ...prev, ...parsed.profile }));
       }
@@ -303,6 +518,8 @@ export default function App() {
     }
     setDailyLogs([]);
     setMedicationLogs([]);
+    setProgressReports([]);
+    writeFallbackReports(user?.id ?? null, []);
     markSaved('Datos eliminados');
   };
 
@@ -389,7 +606,7 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={() => setSettingsOpen(true)}
+                onClick={() => openSettingsModal('perfil')}
                 className="w-full min-h-[44px] px-3.5 rounded-xl flex items-center gap-3 text-sm font-medium text-[#A0A0A0] hover:text-white hover:bg-[#191F19] transition-colors whitespace-nowrap cursor-pointer"
               >
                 <Settings className="w-4 h-4 shrink-0" />
@@ -412,7 +629,7 @@ export default function App() {
                 <CloudOff className="w-3.5 h-3.5 text-[#A0A0A0] shrink-0" />
                 <button
                   type="button"
-                  onClick={() => setSettingsOpen(true)}
+                  onClick={() => openSettingsModal('supabase')}
                   className="text-left hover:text-[#B7FF00] transition-colors cursor-pointer"
                 >
                   Supabase sin configurar
@@ -430,7 +647,7 @@ export default function App() {
           <PWAInstallButton compact />
           <button
             type="button"
-            onClick={() => setSettingsOpen(true)}
+            onClick={() => openSettingsModal('perfil')}
             className="min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-[#A0A0A0] hover:text-white cursor-pointer"
             aria-label="Ajustes, perfil y copias"
           >
@@ -468,7 +685,7 @@ export default function App() {
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setSettingsOpen(true)}
+                  onClick={() => openSettingsModal('supabase')}
                   className="min-h-[36px] px-3 rounded-lg bg-[#B7FF00] text-black font-bold whitespace-nowrap cursor-pointer"
                 >
                   Configurar Supabase
@@ -549,16 +766,29 @@ export default function App() {
             )}
 
             {activeTab === 'graficas' && (
-              <ChartsView logs={dailyLogs} meds={medicationLogs} profile={profile} />
+              <ChartsView
+                logs={dailyLogs}
+                meds={medicationLogs}
+                profile={profile}
+                savedReports={progressReports}
+                onSaveReport={handleSaveReport}
+                onNavigateToHistory={() => setActiveTab('historial')}
+              />
             )}
 
             {activeTab === 'historial' && (
               <HistoryView
                 logs={dailyLogs}
                 meds={medicationLogs}
+                savedReports={progressReports}
+                reportsTableReady={reportsTableReady}
+                isSupabaseConfigured={isSupabaseConfigured}
                 onEditDay={(date) => openRegistro(date, 'diario')}
                 onAddMedicationForDay={(date) => openRegistro(date, 'medicacion')}
                 onDeleteDailyLog={handleDeleteDailyLog}
+                onDeleteReport={handleDeleteReport}
+                onNavigateToCharts={() => setActiveTab('graficas')}
+                onOpenSettingsSupabase={() => openSettingsModal('supabase')}
               />
             )}
           </motion.div>
@@ -598,9 +828,11 @@ export default function App() {
       <SettingsBackupModal
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
+        initialTab={settingsInitialTab}
         profile={profile}
         logs={dailyLogs}
         meds={medicationLogs}
+        progressReports={progressReports}
         isSupabaseConfigured={isSupabaseConfigured}
         userEmail={user?.email ?? null}
         onSaveProfile={handleSaveProfile}
